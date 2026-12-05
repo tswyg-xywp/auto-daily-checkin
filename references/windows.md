@@ -3,7 +3,7 @@
 > 目标：让 `SKILL.md` 里那套流程在 Windows 10/11 上**原样执行**，不用重学一套。
 > 做法：用一个同名子命令的兼容层 `scripts/win/cua_driver_win.py`（包装成 `cua-driver.cmd`）顶替 macOS 的 `cua-driver`。
 
-## 0. 状态：Beta，未在真机验证
+## 0. 状态：Beta，已部分真机验证
 
 诚实交代边界，别当成 macOS 版那样成熟：
 
@@ -11,7 +11,7 @@
 |---|---|
 | 坐标模型 / DPI 感知 / 截图 / 点击 / 置前 的代码逻辑 | 已按 Win32 + DWM + SendInput 规范实现 |
 | Python 语法与模块自洽性 | 已在 macOS 上通过 `py_compile` + 静态检查 |
-| **在真实 Windows 上端到端跑通** | 部分验证（2026-12-05：Win11 25H2 / 100% 缩放 / 仅 Defender；§8 自检五步 + Trae CN、WorkBuddy 领取状态读取通过；高 DPI、其余 App、火绒/360 未测） |
+| **在真实 Windows 上端到端跑通** | 部分验证（2026-12-05：Win11 25H2 / 100% 缩放 / 仅 Defender；§8 自检五步 + Trae CN、WorkBuddy 领取状态读取通过）；v1.0.0 已修掉实测查出的 2 个 bug。**高 DPI、其余 App、火绒/360 仍未测** |
 | 各 App 的 Windows 入口是否与 macOS 一致 | Trae CN、WorkBuddy 已确认同构（2026-12-05）；其余 App 未逐一确认 |
 
 首次使用请按底下「§8 上手自检清单」一步步走，别直接全自动跑一遍。
@@ -117,7 +117,8 @@ cua-driver call get_window_state --json '{"pid":1234,"window_id":56789,"screensh
 - `click` 的 `x,y` 是**截图上的像素**，脚本内部换算成屏幕坐标（DPI 感知下等于原值）。
 - `stale_element_token`：UIA token 只在一次 `get_window_state` 内有效，重取再点，别复用。
 - Electron 在 Windows 上和 macOS 一样，**有时不响应 UIA 的 Invoke**（CodeArts 的「每日领取」就是），回退像素点击 + 回读验证。
-- **`query` 当前会剪枝遍历（已知 bug #1）**：`uia_elements()` 遇到不匹配 `query` 的节点直接 `continue`，子节点不入栈；而 Electron 的内容元素几乎都挂在没有 Name 的 Pane 下，所以带 `query` 常常返回空。需要元素时先**不带 `query`** 拿全量、再本地按名字过滤。Trae CN 3.4.28 更极端：整棵 UIA 树只有关闭/恢复/最大化/最小化 4 个按钮，没有 Web 内容元素，只能走像素。
+- **`query` 只过滤返回结果，不剪枝遍历（v1.0.0 已修）**：早期版本遇到不匹配 `query` 的节点直接弃掉子树，而 Electron 的内容几乎都挂在没有 Name 的 Pane 下，于是带 `query` 常常返回空 —— 2026-12-05 Win11 实测踩到。现在不论是否命中都继续下钻，`query` 只影响哪些元素被返回。
+- Trae CN 3.4.28 更极端：整棵 UIA 树只有关闭/恢复/最大化/最小化 4 个按钮，没有 Web 内容元素，**只能走像素**（这不是 bug，是它没做 UIA 暴露）。
 
 ## 7. 各 App 的 Windows 入口
 
@@ -154,7 +155,7 @@ cua-driver call get_window_state --json '{"pid":1234,"window_id":56789,"screensh
 | `scale` 不是 1.0 | DPI 感知失效。确认是**直接**跑 `python cua_driver_win.py`（不要经由会改 DPI 上下文的中间进程）；系统缩放 125%/150% 本身没问题 |
 | 截图里内容偏移/被裁 | 窗口被别的窗口挡住 → 必须先 `bring_to_front` 再截，脚本已内置，但置前失败时会截到遮挡物 |
 | 指针动了但点不到 | 杀软/安全软件的「模拟点击防护」（火绒、360 等）会拦 `SendInput`。把 Python 加入信任 |
-| `press_key` 打不出中文 | 当前实现**不支持中文**（已知 bug #2）：Unicode 分支只接受 `ord < 128` 的单字符，中文会直接 `ValueError`；且 `keybd_event` 的 `bScan` 是 BYTE，装不下中文码位。需要中文时改用剪贴板粘贴，或先切英文输入法 |
+| `press_key` 打不出中文 | v1.0.0 已修：非 ASCII 改走 `SendInput` + `KEYBDINPUT.wScan`（WORD 16 位），中文与 emoji（代理对）都能直投，不经输入法。若仍失败，多半是前台窗口不对或目标控件不接受合成输入 |
 | Win11 圆角导致边缘差几像素 | 已用 `DWMWA_EXTENDED_FRAME_BOUNDS`；若仍偏，以校准 crop 的实际十字为准重算 |
 | 多屏副屏坐标为负 | 正常，脚本按有符号处理；`calibrate` 的 `expected_screen_pt` 为负即说明在第一块屏左侧 |
 | 托盘应用没有窗口 | `list_windows` 看不到 = 窗口没创建。先从托盘图标唤起，再列窗口 |
@@ -196,7 +197,10 @@ cua-driver call get_window_state --json '{"pid":1234,"window_id":56789,"screensh
 - `calibrate_win.py` 在 Trae CN、WorkBuddy 两个窗口均为 `scale = 1.0`、`scale_uniform = true`、`delta_pt = 0.0`（≤ 1.5）、`front_ok = true`、`ok = true`。
 - `get_window_state` 的 `scale` 同为 1.0，截图尺寸等于窗口 `bounds`。
 
-### 本次新增的问题
+### 本次发现并已修复的问题
 
-- #1 `get_window_state` 的 `query` 会剪枝遍历，Electron 窗口按文案查元素恒为空。
-- #2 `press_key` 无法输入中文（Unicode 分支只收 ASCII 单字符，`keybd_event` 的 `bScan` 装不下中文码位）。
+Windows 实测查出两个真 bug，均在 v1.0.0 修复：
+
+- **#1 `query` 剪枝遍历** → Electron 窗口按文案查元素恒为空。修法：不匹配也继续下钻，`query` 只过滤返回结果；另加 `max_depth=14` 兜底，避免深树遍历卡死。
+- **#2 无法输入中文** → `keybd_event` 的 `bScan` 是 BYTE，装不下 Unicode 码位。修法：非 ASCII 改走 `SendInput` + `KEYBDINPUT.wScan`（WORD），并按 UTF-16 码元投递，emoji 代理对也能发。ASCII 单字符仍走原路径（已验证可用，缩小影响面）。
+  - 顺带修正结构体定义：不用 `ctypes.wintypes.DWORD`（其底层 `c_ulong` 在非 Windows 上是 8 字节，会把 `INPUT` 算成 56 字节），改用定宽类型，`sizeof(INPUT)` 才是正确的 40。

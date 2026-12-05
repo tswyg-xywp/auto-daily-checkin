@@ -288,30 +288,104 @@ def _key_event(vk: int, up: bool = False) -> None:
     time.sleep(0.01)
 
 
+# keybd_event 的 bScan 是 BYTE（8 位），装不下 Unicode 码位，所以非 ASCII 必须走 SendInput。
+# KEYBDINPUT.wScan 才是 WORD（16 位），这才是输入中文/emoji 的正路（2026-12-05 Win11 实测踩到 #2）。
+# 注意：这里不用 ctypes.wintypes 的 DWORD/WORD —— 它们底层是 c_ulong，而 c_ulong 在非 Windows 上
+# 是 8 字节，会让结构体尺寸在 mac 上算成 56 而实际应为 40。用定宽类型，布局才可跨平台验证。
+_DWORD = ctypes.c_uint32
+_WORD = ctypes.c_uint16
+_LONG = ctypes.c_int32
+_ULONG_PTR = ctypes.c_size_t      # 指针宽度：Win x64 与 mac x64/arm64 都是 8
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", _LONG), ("dy", _LONG), ("mouseData", _DWORD),
+                ("dwFlags", _DWORD), ("time", _DWORD), ("dwExtraInfo", _ULONG_PTR)]
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", _WORD), ("wScan", _WORD), ("dwFlags", _DWORD),
+                ("time", _DWORD), ("dwExtraInfo", _ULONG_PTR)]
+
+
+class _HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [("uMsg", _DWORD), ("wParamL", _WORD), ("wParamH", _WORD)]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("mi", _MOUSEINPUT), ("ki", _KEYBDINPUT), ("hi", _HARDWAREINPUT)]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [("type", _DWORD), ("u", _INPUTUNION)]
+
+
+INPUT_KEYBOARD = 1
+
+
+def send_unicode(text: str) -> int:
+    """用 SendInput 逐码元直投文本（不经输入法、不受键盘布局影响）。"""
+    data = text.encode("utf-16-le")      # 中文/emoji 自动展开成代理对，逐码元投递
+    units = [int.from_bytes(data[i:i + 2], "little") for i in range(0, len(data), 2)]
+    buf = (_INPUT * (len(units) * 2))()
+    i = 0
+    for u in units:
+        for up in (False, True):
+            inp = buf[i]
+            i += 1
+            inp.type = INPUT_KEYBOARD
+            inp.u.ki.wVk = 0
+            inp.u.ki.wScan = u
+            inp.u.ki.dwFlags = KEYEVENTF_UNICODE | (KEYEVENTF_KEYUP if up else 0)
+            inp.u.ki.time = 0
+            inp.u.ki.dwExtraInfo = 0
+    sent = user32.SendInput(len(buf), ctypes.byref(buf), ctypes.sizeof(_INPUT))
+    if sent != len(buf):
+        raise RuntimeError(f"SendInput 只投递了 {sent}/{len(buf)} 个事件（可能被 UIPI 或安全软件拦截）")
+    return len(units)
+
+
+def _vk_of(name: str):
+    """名字或单字符 → 虚拟键码。单字符按大写字母/数字处理（'a' → 0x41）。"""
+    if name in VK:
+        return VK[name]
+    if len(name) == 1 and name.isascii() and name.isalnum():
+        return ord(name.upper())
+    return None
+
+
 def press_key(key: str, times: int = 1) -> list:
-    """支持：单键名（Return/Tab/Esc/Up…）、组合键（Ctrl+A）、以及单个字符（走 Unicode 直投，绕开输入法）。"""
+    """三种调用方式：
+
+    press_key("Return")      单键名（或任意 VK 名字）
+    press_key("ctrl+a")      组合键，最后一段是主键
+    press_key("签到")         文本直投（中文/emoji 走 SendInput，绕开输入法）
+    """
     done = []
+    n = max(1, times)
     parts = [p.strip().lower() for p in key.replace("-", "+").split("+") if p.strip()]
-    if not parts:
-        return done
-    for _ in range(max(1, times)):
-        if len(parts) == 1 and len(parts[0]) == 1 and ord(parts[0]) < 128:
-            ch = parts[0]
-            user32.keybd_event(0, ord(ch), KEYEVENTF_UNICODE, 0)
-            user32.keybd_event(0, ord(ch), KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, 0)
-            done.append(ch)
-            continue
-        mods = [VK[p] for p in parts[:-1] if p in VK]
-        target = VK.get(parts[-1])
-        if target is None:
-            raise ValueError(f"unknown key: {parts[-1]}")
-        for m in mods:
-            _key_event(m)
-        _key_event(target)
-        _key_event(target, up=True)
-        for m in reversed(mods):
-            _key_event(m, up=True)
-        done.append("+".join(parts))
+    vks = [_vk_of(p) for p in parts] if parts else []
+
+    if len(key) == 1 and ord(key) < 128:          # 单个 ASCII 字符
+        for _ in range(n):
+            user32.keybd_event(0, ord(key), KEYEVENTF_UNICODE, 0)
+            user32.keybd_event(0, ord(key), KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, 0)
+            done.append(key)
+    elif parts and all(v is not None for v in vks):   # 键名 / 组合键
+        mods = vks[:-1]
+        target = vks[-1]
+        for _ in range(n):
+            for m in mods:
+                _key_event(m)
+            _key_event(target)
+            _key_event(target, up=True)
+            for m in reversed(mods):
+                _key_event(m, up=True)
+            done.append("+".join(parts))
+    else:                                          # 其余当文本直投
+        for _ in range(n):
+            send_unicode(key)
+            done.append(key)
     return done
 
 
@@ -343,8 +417,14 @@ def _state_save(st: dict) -> None:
         pass
 
 
-def uia_elements(hwnd: int, query: str | None = None, max_nodes: int = 600):
-    """返回（elements, warning）。没装 uiautomation 就返回 None + 说明，调用方退回像素点击。"""
+def uia_elements(hwnd: int, query: str | None = None,
+                 max_nodes: int = 800, max_depth: int = 14):
+    """返回（elements, warning）。没装 uiautomation 就返回 None + 说明，调用方退回像素点击。
+
+    `query` 只决定**返回**哪些元素，不决定**遍历**哪些：不匹配的节点仍要继续下钻。
+    Electron 的内容几乎全长在没有 Name 的 Pane 底下，一旦在 query 不匹配处剪枝，
+    带 query 的查询就会永远返回空（2026-12-05 Win11 实测踩到，见 references/windows.md #1）。
+    """
     try:
         import uiautomation as auto  # type: ignore
     except Exception as e:
@@ -356,9 +436,11 @@ def uia_elements(hwnd: int, query: str | None = None, max_nodes: int = 600):
         if root is None:
             return None, "ControlFromHandle 返回 None，该窗口可能不支持 UIA"
         out, n = [], 0
-        stack = [root]
+        stack = [(root, 0)]
         while stack and n < max_nodes:
-            ctl = stack.pop()
+            ctl, depth = stack.pop()
+            if depth >= max_depth:
+                continue
             try:
                 kids = ctl.GetChildren()
             except Exception:
@@ -372,23 +454,22 @@ def uia_elements(hwnd: int, query: str | None = None, max_nodes: int = 600):
                     aid = c.AutomationId or ""
                 except Exception:
                     continue
-                if query and query not in name:
-                    continue
-                token = f"uia:{len(out)}"
-                el = {
-                    "element_token": token,
-                    "control_type": ctype,
-                    "name": name,
-                    "automation_id": aid,
-                    "frame": {"x": r.left, "y": r.top,
-                              "width": max(0, r.right - r.left),
-                              "height": max(0, r.bottom - r.top)},
-                }
-                out.append(el)
-                _TOKEN_CACHE[token] = {"hwnd": hwnd, "rect": (r.left, r.top, r.right, r.bottom)}
+                if not query or query in name:
+                    token = f"uia:{len(out)}"
+                    out.append({
+                        "element_token": token,
+                        "control_type": ctype,
+                        "name": name,
+                        "automation_id": aid,
+                        "frame": {"x": r.left, "y": r.top,
+                                  "width": max(0, r.right - r.left),
+                                  "height": max(0, r.bottom - r.top)},
+                    })
+                    _TOKEN_CACHE[token] = {"hwnd": hwnd,
+                                           "rect": (r.left, r.top, r.right, r.bottom)}
                 if n >= max_nodes:
                     break
-                stack.append(c)
+                stack.append((c, depth + 1))     # 不论是否命中都要下钻，否则会漏掉深层元素
         return out, None
     except Exception as e:
         return None, f"UIA 遍历失败：{e.__class__.__name__}: {e}"

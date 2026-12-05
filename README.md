@@ -11,7 +11,7 @@
 | 平台 | 状态 | 驱动 | 入口 |
 |---|---|---|---|
 | macOS | ✅ 主要维护 | `cua-driver`（系统级 GUI 自动化 CLI） | `SKILL.md` 全流程 |
-| Windows 10/11 | ⚠️ Beta，逻辑已实现、真机未验证 | `scripts/win/cua_driver_win.py`（同名子命令兼容层） | 先读 `references/windows.md` |
+| Windows 10/11 | ⚠️ Beta，部分真机验证（Win11 25H2 / 100% 缩放；Trae CN、WorkBuddy 已跑通） | `scripts/win/cua_driver_win.py`（同名子命令兼容层） | 先读 `references/windows.md` |
 
 Windows 版不是另一套流程：命令、判定、铁律全部沿用，差异只有三处 —— **投递方式无 foreground/background 之分**、**坐标全链路物理像素（`scale` 必须为 1.0）**、**校准脚本换 `calibrate_win.py`**（多一个 `front_ok` 判定）。
 
