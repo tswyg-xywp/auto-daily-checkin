@@ -11,8 +11,8 @@
 |---|---|
 | 坐标模型 / DPI 感知 / 截图 / 点击 / 置前 的代码逻辑 | 已按 Win32 + DWM + SendInput 规范实现 |
 | Python 语法与模块自洽性 | 已在 macOS 上通过 `py_compile` + 静态检查 |
-| **在真实 Windows 上端到端跑通** | **未验证**（作者只有 macOS 机器） |
-| 各 App 的 Windows 入口是否与 macOS 一致 | **未逐一确认**，按 Electron 同源 UI 推断，需实测 |
+| **在真实 Windows 上端到端跑通** | 部分验证（2026-12-05：Win11 25H2 / 100% 缩放 / 仅 Defender；§8 自检五步 + Trae CN、WorkBuddy 领取状态读取通过；高 DPI、其余 App、火绒/360 未测） |
+| 各 App 的 Windows 入口是否与 macOS 一致 | Trae CN、WorkBuddy 已确认同构（2026-12-05）；其余 App 未逐一确认 |
 
 首次使用请按底下「§8 上手自检清单」一步步走，别直接全自动跑一遍。
 
@@ -89,7 +89,7 @@ cua-driver call launch_app --json '{"path":"C:\\Users\\<你>\\AppData\\Local\\Pr
 python scripts\win\calibrate_win.py --pid 1234 --window-id 56789 --point 300,420 --out "$env:TEMP\cal_trae"
 ```
 
-判定（三条都过才允许点击）：
+判定（四条都过才允许点击）：
 
 1. `ok: true` —— 综合了下面三条；
 2. `delta_pt ≤ 1.5`：指针真的到了你算出的位置；
@@ -117,6 +117,7 @@ cua-driver call get_window_state --json '{"pid":1234,"window_id":56789,"screensh
 - `click` 的 `x,y` 是**截图上的像素**，脚本内部换算成屏幕坐标（DPI 感知下等于原值）。
 - `stale_element_token`：UIA token 只在一次 `get_window_state` 内有效，重取再点，别复用。
 - Electron 在 Windows 上和 macOS 一样，**有时不响应 UIA 的 Invoke**（CodeArts 的「每日领取」就是），回退像素点击 + 回读验证。
+- **`query` 当前会剪枝遍历（已知 bug #1）**：`uia_elements()` 遇到不匹配 `query` 的节点直接 `continue`，子节点不入栈；而 Electron 的内容元素几乎都挂在没有 Name 的 Pane 下，所以带 `query` 常常返回空。需要元素时先**不带 `query`** 拿全量、再本地按名字过滤。Trae CN 3.4.28 更极端：整棵 UIA 树只有关闭/恢复/最大化/最小化 4 个按钮，没有 Web 内容元素，只能走像素。
 
 ## 7. 各 App 的 Windows 入口
 
@@ -153,7 +154,7 @@ cua-driver call get_window_state --json '{"pid":1234,"window_id":56789,"screensh
 | `scale` 不是 1.0 | DPI 感知失效。确认是**直接**跑 `python cua_driver_win.py`（不要经由会改 DPI 上下文的中间进程）；系统缩放 125%/150% 本身没问题 |
 | 截图里内容偏移/被裁 | 窗口被别的窗口挡住 → 必须先 `bring_to_front` 再截，脚本已内置，但置前失败时会截到遮挡物 |
 | 指针动了但点不到 | 杀软/安全软件的「模拟点击防护」（火绒、360 等）会拦 `SendInput`。把 Python 加入信任 |
-| `press_key` 打不出中文 | 中文走 `KEYEVENTF_UNICODE` 直投，不经过输入法；若仍失败，先切英文输入法或改用剪贴板粘贴 |
+| `press_key` 打不出中文 | 当前实现**不支持中文**（已知 bug #2）：Unicode 分支只接受 `ord < 128` 的单字符，中文会直接 `ValueError`；且 `keybd_event` 的 `bScan` 是 BYTE，装不下中文码位。需要中文时改用剪贴板粘贴，或先切英文输入法 |
 | Win11 圆角导致边缘差几像素 | 已用 `DWMWA_EXTENDED_FRAME_BOUNDS`；若仍偏，以校准 crop 的实际十字为准重算 |
 | 多屏副屏坐标为负 | 正常，脚本按有符号处理；`calibrate` 的 `expected_screen_pt` 为负即说明在第一块屏左侧 |
 | 托盘应用没有窗口 | `list_windows` 看不到 = 窗口没创建。先从托盘图标唤起，再列窗口 |
@@ -171,8 +172,31 @@ cua-driver call get_window_state --json '{"pid":1234,"window_id":56789,"screensh
 
 ## 11. 待验证清单（欢迎提 issue / PR）
 
-- [ ] 各 App 在 Windows 上是否真有客户端、版本号
-- [ ] `uiautomation` 的 `BoundingRectangle` 在高 DPI 下是否为物理像素（理论上应与 DPI 感知一致）
-- [ ] Win11 24H2 上 `DWMWA_EXTENDED_FRAME_BOUNDS` 与截图尺寸的一致性
-- [ ] 火绒 / 360 / Defender 对 `SendInput` 的拦截表现
-- [ ] `Trae CN` / `WorkBuddy` 在 Windows 上的账号菜单层级是否与 macOS 完全同构
+实测环境（2026-12-05）：Windows 11 专业版 `10.0.26200`（25H2）、双屏 1920×1080、**100% 缩放**（`GetDpiForMonitor` = 96）、仅 Microsoft Defender、Python 3.14.3 / Pillow 12.1.1 / uiautomation 2.0.29。
+
+- [x] 各 App 在 Windows 上是否真有客户端、版本号
+  - 已装：Trae CN **3.4.28**（FileVersion 2.3.110868）、WorkBuddy **5.12.3**、MiniMax Code **3.1.23.240**、Qoder CN 0.3.4（已暂停）。
+  - 豆包：`%LOCALAPPDATA%\Doubao\Application\Doubao.exe` 存在，但未确认是否为「豆包工作版」。
+  - 未装（未能验证）：CodeArts、AStudio、库库AI（GenFlowPro）、商汤小浣熊。
+- [x] `uiautomation` 的 `BoundingRectangle` 在高 DPI 下是否为物理像素
+  - 本机只有 100% 缩放；已验证 rect 与截图物理像素一致（WorkBuddy「收起侧边栏 / 搜索 / 筛选」三点裁图核对，零误差）。
+  - **125% / 150% 高 DPI 未实测**，该项仍需在缩放非 100% 的机器上复核。
+- [x] Win11 24H2 上 `DWMWA_EXTENDED_FRAME_BOUNDS` 与截图尺寸的一致性
+  - 在 **25H2（26200）**、100% 缩放下验证：Trae CN 1440×900、WorkBuddy 1369×933，`bounds` 与截图尺寸完全相等，`scale = 1.0`。24H2 本身未测。
+- [x] 火绒 / 360 / Defender 对 `SendInput` 的拦截表现
+  - 本机仅 Defender，未拦截：置前、菜单点击、账号行点击均一次成功。
+  - **火绒 / 360 环境未测**。
+- [x] `Trae CN` / `WorkBuddy` 在 Windows 上的账号菜单层级是否与 macOS 完全同构
+  - WorkBuddy：左下账号行（`AXPopUpButton`/`AXButton`，label 是账号昵称）→ 菜单含 `Buddy加油站 / 去邀约 / 成长计划 / 设置 / 外观 / 检查更新 / 退出登录`，进入后卡片读回「今日已领取」。
+  - Trae CN：左下账号「用户…」→ 菜单含 `每日领 100 积分`，按钮读回「已签到」。
+  - 结论：层级与 macOS 一致，入口与成功判据可读。
+
+### §8 自检的两个关键数字（实测）
+
+- `calibrate_win.py` 在 Trae CN、WorkBuddy 两个窗口均为 `scale = 1.0`、`scale_uniform = true`、`delta_pt = 0.0`（≤ 1.5）、`front_ok = true`、`ok = true`。
+- `get_window_state` 的 `scale` 同为 1.0，截图尺寸等于窗口 `bounds`。
+
+### 本次新增的问题
+
+- #1 `get_window_state` 的 `query` 会剪枝遍历，Electron 窗口按文案查元素恒为空。
+- #2 `press_key` 无法输入中文（Unicode 分支只收 ASCII 单字符，`keybd_event` 的 `bScan` 装不下中文码位）。
