@@ -1,24 +1,58 @@
-# 自动每日签到 · macOS AI Skill
+# 自动每日签到 · 桌面 App AI Skill（macOS / Windows）
 
 > 把「每天点一下领积分」这类重复操作，变成 AI 能独立执行的标准化流程。
-> 适用平台：**macOS**（不支持 Windows，见下方「平台限制」）。执行者：任意能跑 shell 的 AI Agent。
+> 适用平台：**macOS（原生）** + **Windows 10/11（Beta，见 `references/windows.md`）**。执行者：任意能跑 shell 的 AI Agent。
 > MIT 协议，免费使用、可自由修改与分发。
 
 一个可直接被 AI Agent 加载的 skill 包：读完 `SKILL.md` 即可按固定节奏完成 Trae CN / WorkBuddy / MiniMax Code / 豆包工作 / CodeArts / AStudio / 库库AI 等桌面 App 的每日签到。核心是 **校准 → 点一步 → 截图回读** 的循环——每次点击前先验证指针真的落在目标上，点完立刻截图确认，避免点错、误触付费页或「退出登录」。
 
-## 平台限制（先看这条）
+## 平台支持
 
-**目前仅支持 macOS。** 不是换个路径就能跑，依赖以下几项平台特有设施：
+| 平台 | 状态 | 驱动 | 入口 |
+|---|---|---|---|
+| macOS | ✅ 主要维护 | `cua-driver`（系统级 GUI 自动化 CLI） | `SKILL.md` 全流程 |
+| Windows 10/11 | ⚠️ Beta，逻辑已实现、真机未验证 | `scripts/win/cua_driver_win.py`（同名子命令兼容层） | 先读 `references/windows.md` |
 
-| 依赖 | 用途 | Windows 对应情况 |
+Windows 版不是另一套流程：命令、判定、铁律全部沿用，差异只有三处 —— **投递方式无 foreground/background 之分**、**坐标全链路物理像素（`scale` 必须为 1.0）**、**校准脚本换 `calibrate_win.py`**（多一个 `front_ok` 判定）。
+
+## 快速开始
+
+**macOS**
+
+```bash
+# 1) 依赖：cua-driver 在 PATH + 宿主程序已获「辅助功能」「屏幕录制」权限
+cua-driver list_windows          # 能列出窗口 = 权限就绪
+/usr/bin/python3 -c "import PIL; print('PIL', PIL.__version__)"
+
+# 2) 作为 skill 目录：把本仓库复制到目标 Agent 的 skills 目录并命名为 daily-claim
+cp -R . ~/.workbuddy/skills/daily-claim
+```
+
+**Windows（PowerShell）**
+
+```powershell
+# 1) 装依赖并自检
+powershell -ExecutionPolicy Bypass -File .\scripts\win\setup.ps1
+
+# 2) 把 scripts\win 加进 PATH，让 cua-driver 这个名字可用
+$env:PATH = "$PWD\scripts\win;" + $env:PATH
+cua-driver call list_windows --json "{}"
+
+# 3) 按 references\windows.md 的「上手自检清单」走一遍再正式使用
+```
+
+## 平台差异速查（移植/排错时看）
+
+| 依赖 | macOS | Windows |
 |---|---|---|
-| `cua-driver` CLI | 窗口截图、AX 树、像素级点击 | 无对应工具，需换 UIAutomation / pyautogui |
-| `osascript` | 窗口置前、挪窗口回屏内 | 需换 Win32 `SetForegroundWindow` |
-| `/usr/bin/python3` 自带 Pillow | `aim.py` / `calibrate.py` 画十字与裁图 | 需自行装 Pillow |
-| 辅助功能 + 屏幕录制授权 | 合成点击、截图的前提 | 需换 UAC 提权方案 |
-| `.app` bundle id | `launch_app` 定位应用 | 需换 exe 路径 / AppUserModelID |
+| 驱动 | `cua-driver` CLI | `scripts/win/cua_driver_win.py`（纯 ctypes + Pillow，UIA 可选） |
+| 窗口置前 | `osascript` / AX | `SetForegroundWindow` + `AttachThreadInput`（失败=UIPI 拦截） |
+| 坐标模型 | 截图像素 → 屏幕点，`desktop_factor` 实测 ≈2 | 全程物理像素，DPI 感知下 `scale` 恒 1.0 |
+| 投递方式 | `foreground` / `background` 有讲究 | 无需区分，统一置前 + `SendInput` |
+| 元素 | AX（`AXButton` / `AXPopUpButton`） | UIA（`ButtonControl` / `ComboBoxControl`） |
+| 权限 | TCC：辅助功能 + 屏幕录制授权 | 无授权弹窗，但目标以管理员运行脚本需同权限 |
 
-> 「向日葵远程 Win11」那一节是**用 Mac 远控远端 Windows 桌面**，宿主仍是 macOS，不等于原生支持 Windows。移植到 Windows 需要重写驱动层；方法论（先校准、点一步核一步、绝不动付费入口）可以照搬。
+> 三平台都需要「先校准再点」。Windows 上的 `scale ≠ 1.0`、`front_ok=false` 都意味着**禁止点击**，`calibrate_win.py` 会直接返回 `ok:false` 和 `hint`。
 
 ---
 
@@ -28,7 +62,7 @@
 
 ## 1. 这是什么
 
-一套用 `cua-driver`（CLI 版 GUI 自动化工具）代替人在 macOS 上完成**每日签到/领积分**的标准流程。覆盖三块：
+一套用 `cua-driver`（macOS 系统级 GUI 自动化 CLI；Windows 上由 `scripts/win` 提供同名兼容层）代替人在桌面完成**每日签到/领积分**的标准流程。覆盖三块：
 
 | 场景 | App | 刷新时间 |
 |---|---|---|
@@ -42,6 +76,8 @@
 - **Qoder 与 UTM 虚拟机已暂停**（2026-11-20 起官方取消签到领积分），默认不打开、不操作。只有用户明确要求时才走 `SKILL.md` 里的历史流程 B。
 
 ## 2. 运行前提（缺一个都别开工）
+
+下面按 macOS 写；**Windows 的对应前提见 `references/windows.md` §1**（Python 3.9+ / Pillow，无 TCC 授权，但管理员权限的 App 需同权限运行脚本）。
 
 1. `cua-driver` 在 PATH 里：`cua-driver --version` 能出结果。常用子命令：`list_windows`、`launch_app`、`bring_to_front`、`get_window_state`、`click`、`press_key`、`get_cursor_position`，统一用 `cua-driver call <tool> --json '{...}'`。
 2. 宿主程序（终端/你的 Agent App）已获得 **辅助功能 + 屏幕录制** 权限（系统设置 → 隐私与安全性）。
@@ -63,6 +99,13 @@
 ```bash
 /usr/bin/python3 -c "import PIL; print('PIL', PIL.__version__)"   # 预期 PIL 11.x
 cua-driver list_windows                                            # 能列出窗口 = 权限就绪
+```
+
+Windows（PowerShell）：
+
+```powershell
+python -c "import PIL; print('Pillow', PIL.__version__)"
+cua-driver call list_windows --json "{}"
 ```
 
 ## 5. 执行主循环（整个 skill 只有这一种节奏）
@@ -118,6 +161,10 @@ cua-driver list_windows                                            # 能列出�
 | `scripts/calibrate.py` | 每窗口第一下点击前必跑：置前 + 缩放推导 + 真实指针回读 + 3× 十字裁图 |
 | `scripts/aim.py` | 画十字 + 1:1 局部裁图（复量落点用） |
 | `scripts/vmctl.sh` | UTM 虚拟机驱动（**流程已暂停**，仅用户点名时使用） |
+| `scripts/win/cua_driver_win.py` | **Windows 兼容层**：同名子命令，纯 ctypes + Pillow，UIA 可选 |
+| `scripts/win/calibrate_win.py` | Windows 版校准，契约同 `scripts/calibrate.py`，多 `front_ok` |
+| `scripts/win/setup.ps1` · `cua-driver.cmd` | 一键装依赖 · 把兼容层映射成 `cua-driver` 这个名字 |
+| `references/windows.md` | **Windows 必读**：安装、坐标模型、各 App 入口、UIPI 拦截、自检清单、待验证项 |
 | `references/calibration.md` | 坐标模型、前台判定、无反应排查顺序 |
 | `references/local-mac.md` | 本机 cua-driver 通用手法 |
 | `references/trae-cn.md` / `workbuddy.md` / `minimax-code.md` | 三个主 App 的分步说明 |

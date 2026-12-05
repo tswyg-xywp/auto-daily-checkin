@@ -1,6 +1,6 @@
 ---
 name: daily-claim
-description: 领取桌面 App 的每日签到/积分/权益。三种场景：本机 macOS 三个主 App（Trae CN / WorkBuddy / MiniMax Code）、本机扩展 App（豆包工作 / CodeArts / AStudio / 库库AI / 商汤小浣熊）、向日葵远程的 Win11（三个主 App）。Qoder 与 UTM 虚拟机已暂停（官方取消签到领积分，不再打开）。当用户说「每日签到」「领取每日积分」「远程也领一下」「帮我点领取」，或需要周期性重复领取时使用。默认顺序：本机主 App → 本机扩展 App → 向日葵远程；收尾只关闭本次自己启动的 App。
+description: 领取桌面 App 的每日签到/积分/权益。三种场景：本机 macOS 三个主 App（Trae CN / WorkBuddy / MiniMax Code）、本机扩展 App（豆包工作 / CodeArts / AStudio / 库库AI / 商汤小浣熊）、向日葵远程的 Win11（三个主 App）。Windows 原生支持见 scripts/win（Beta）：同一套命令与判定，差异只有投递方式、DPI 坐标模型、校准脚本三处。Qoder 与 UTM 虚拟机已暂停（官方取消签到领积分，不再打开）。当用户说「每日签到」「领取每日积分」「远程也领一下」「帮我点领取」，或需要周期性重复领取时使用。默认顺序：本机主 App → 本机扩展 App → 向日葵远程；收尾只关闭本次自己启动的 App。
 ---
 
 # 每日权益领取
@@ -12,6 +12,18 @@ description: 领取桌面 App 的每日签到/积分/权益。三种场景：本
 - **流程 D 本机扩展 App**：豆包工作 / CodeArts / AStudio / 库库AI 逐个领取；商汤小浣熊无手动签到（自动发积分），跳过即可。
 
 默认按 A → D → C 的顺序跑（用户习惯）。**Qoder（本机/VM/远端）与 UTM 虚拟机已暂停**：2026-11-20 起官方取消签到领积分，不再打开。
+
+## 平台分支：Windows（Beta）
+
+下面所有命令在 Windows 上**照抄可用**，只要把 `cua-driver` 换成 `scripts/win/` 里的兼容层（`cua-driver.cmd` 包装了 `cua_driver_win.py`，子命令同名同参数）。细节见 `references/windows.md`，**Windows 首次使用必须先读那一篇**。
+
+三处差异，其余不变：
+
+1. **投递方式没有 foreground/background 之分** —— `delivery_mode` 参数被忽略，统一「置前 + SendInput」。铁律 3 在 Windows 上不适用。
+2. **坐标全链路物理像素** —— 进程声明 Per-Monitor DPI Aware，`desktop_factor` 恒为 1.0、`scale` 必须为 1.0。**`scale ≠ 1.0` 说明 DPI 感知失效，此时禁止点击**。
+3. **校准脚本换成 `scripts/win/calibrate_win.py`** —— JSON 契约与 `scripts/calibrate.py` 完全一致，`ok` 额外要求 `front_ok`（置前失败 = 目标以管理员权限运行，被 UIPI 拦截）。
+
+找不到 App 装在哪：先 `cua-driver call list_windows --json "{}"`，返回的 `pid` / `window_id`(HWND) / `app_name`(exe) 就是后续所有命令的定位依据，不要硬编码路径。
 
 ## 全局铁律（都是真踩过的坑）
 
@@ -297,6 +309,10 @@ cua-driver list_windows        # 客户端窗口「向日葵远程控制」+ 已
 ## 资源
 
 - `scripts/vmctl.sh` — UTM 全生命周期：`open` / `up` / `vms` / `status` / `shutdown` / `closewin` / `quit`，以及 `list` / `raise` / `shot` / `click` / `zoom` / `key` / `cursor` 驱动窗口。**UTM 流程已暂停，脚本保留。**
+- `scripts/win/cua_driver_win.py` — **Windows 兼容层**：同名子命令（list_windows / launch_app / bring_to_front / get_window_state / click / move_cursor / get_cursor_position / press_key），纯 ctypes + Pillow，UIA 元素树可选。
+- `scripts/win/calibrate_win.py` — Windows 版校准，契约与 `scripts/calibrate.py` 一致，多 `front_ok` 判定。
+- `scripts/win/setup.ps1` / `cua-driver.cmd` — 一键装依赖 / 把兼容层映射成 `cua-driver` 这个名字。
+- `references/windows.md` — Windows 安装、坐标模型差异、各 App 入口、UIPI 与杀软拦截、上手自检清单、待验证项。
 - `scripts/calibrate.py` — **每个窗口第一下点击前必跑**：置前 → 算缩放 → 真实移动指针 → 回读 delta → 输出 3× 十字裁图；`ok:false` 退出码 2，禁止点击。
 - `scripts/aim.py` — 纯画十字：在整窗截图上画十字、输出 1:1 局部裁图（没有 calibrate 的窗口/已校准后复量用）。
 - `references/calibration.md` — 坐标源、前台判定、无反应排查顺序、各入口校准记录表。
